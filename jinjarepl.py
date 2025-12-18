@@ -3,11 +3,11 @@ from ansible.plugins.loader import init_plugin_loader
 
 from textual.app import App, ComposeResult
 from textual.widgets import TextArea, Button, Static, Input, Pretty, Placeholder, Label, Log, Collapsible,OptionList, DataTable
-from textual.containers import Horizontal, Vertical, Grid
+from textual.containers import Horizontal, Vertical, Grid, VerticalScroll, HorizontalGroup
 from rich.table import Table
 from textual.screen import Screen
-from textual import events
-
+from textual import events, on
+import inspect
 
 init_plugin_loader()  # https://github.com/ansible/ansible/issues/83992
 from ansible.parsing.dataloader import DataLoader
@@ -152,17 +152,14 @@ loader = DataLoader()
 pw=Path("/home/user/.ansiblevaultpass").read_bytes().strip()
 pw=ansible.parsing.vault.VaultSecret(_bytes=pw)
 loader.set_vault_secrets([('default', pw)])
-inventory = InventoryManager(loader=loader, sources=["inventory.yml",])
+inventory = InventoryManager(loader=loader, sources=[
+  "inventory.yml",  # sources should come from args
+])
 
 # TODO: show drop-down with these:
 inventory.get_hosts()
 variable_manager = VariableManager(loader=loader, inventory=inventory)
 #breakpoint()
-try:
-  v =  variable_manager.get_vars(host=inventory.get_host('localhost'))
-except Exception as e2:
-  import pdb
-  pdb.post_mortem()
 
 def repl_gen():
     #raise Exception(inventory.get_hosts())
@@ -178,9 +175,11 @@ def repl_gen():
     # host=
     # task=
     host = None
-    for f in inventory.get_hosts():
-      host = inventory.get_host('localhost')
-      if host: break
+    # TODO: should reload this
+    host = inventory.get_host("localhost")
+    #for f in inventory.get_hosts():
+    #  host = inventory.get_host(app.hostlist.highlighted_option.prompt)
+    #  if host: break
     #raise Exception(host)
     templar = Templar(loader=loader, variables=variable_manager.get_vars(
       host=host,
@@ -191,7 +190,103 @@ def repl_gen():
       try:
         res = templar.template(trust_as_template(lines))
       except Exception as e:
-        res = e
+        res = str(e)
+        # TemplateExpression.__call__: e.__traceback__.tb_next.tb_frame.f_locals['context']
+        # traceback.extract_stack(e.__traceback__.tb_next.tb_next.tb_next.tb_next.tb_next.tb_frame)[-1].line
+        # e.__traceback__.tb_next.tb_next.tb_next.tb_next.tb_next.tb_frame.f_locals
+        # {'value': 2}
+        tb = e.__traceback__
+        while tb:
+           ex = traceback.extract_stack(tb.tb_frame)[-1]
+           try:
+             lo = tb.tb_frame.f_locals
+             #  lo = pprint.pformat(tb.tb_frame.f_locals,
+             #res += pprint.pformat(lo)
+             #res += str('first_marker' in lo)
+             if 'first_marker' in lo:
+                 #res += f"\n { pprint.pformat(lo['args']) }\n"
+                 if 'instance' in lo:
+                   #for dn in dir(lo['instance']):
+                      #try:
+                      #  res += f"     {dn} : { getattr(lo['instance'], dn, "") } \n"
+                      #except Exception as eee:
+                      #  res += f"!!!!{dn}: " + str(eee)
+                   j2_function = lo['instance'].j2_function
+                   j2_sig = inspect.signature(lo['instance'].j2_function)
+                   #res += str(repr(inspect.signature(lo['instance'].j2_function)))
+                   #res += str(dir(inspect.signature(lo['instance'].j2_function)))
+                   #es += str(repr(inspect.signature(lo['instance'].j2_function).parameters))
+                   params = inspect.signature(lo['instance'].j2_function).parameters
+                   # if it is a filter then the first argument is the input from '|':
+                   #res += f"\nparams:{ params }\n"
+                   posargs = list(lo['args'])
+                   defaultargs = []
+                   try:
+                     boundargs = j2_sig.bind(lo['args'][-1], **lo['kwargs'])
+                     boundargs.apply_defaults()
+                     filter_args = boundargs.arguments
+                   except TypeError as e5:
+                     filter_args = {}
+                     res+=f"Cannot apply arguments to filter: {e5} {type(e5)}"
+                   res += f"""\n
+## Evaluation so far:
+
+    { lo['args'][-1] } | { lo['instance'].ansible_name }
+
+## Python code being evaluted:
+    { inspect.getsourcefile(j2_function) }:{ inspect.getsourcelines(j2_function)[-1] }:
+    { inspect.getcomments(j2_function) or '' }
+    { j2_function.__qualname__} (\n"""
+                   for n, v in j2_sig.parameters.items():
+                      res+= f"        {n}"
+                      if not(v.annotation is inspect._empty):
+                        res+= f": { v.annotation }"
+                      res+= f" = { filter_args.get(n,None) }"
+                      res+= f",  #  {v.kind.description}\n"
+                   res += "    )"
+                   if not (return_annotation := inspect.signature(lo['instance'].j2_function).return_annotation) is inspect._empty:
+                     res += " -> " + str(return_annotation)
+                   res += "\n"
+                   if (docstring := inspect.getdoc(j2_function)):
+                     res += f"\"\"\"{ docstring }\"\"\"\n"
+           except Exception as ee:
+             lo = {}
+           #{ inspect.getsourcefile(tb.tb_frame.f_code) }:{ tb.tb_frame.f_lineno }
+           #sclines, offset = inspect.getsourcelines(tb.tb_frame.f_code)
+           #for i, scline in enumerate(sclines):
+           #  res += f"""{offset+i}: {scline}"""
+           prev_tb = tb
+           tb = getattr(tb, "tb_next", None)
+        tb = prev_tb
+        res += f"""\nException {type(e)} in: 
+        { tb.tb_frame.f_code.co_filename }:{tb.tb_lineno}-{tb.tb_frame.f_lineno}
+           """
+        e.message = res # adopt debug output as the new message,
+        res = e         # but otherwise leave it intact.
+      """
+        # print(tb.tb_frame.f_locals)
+        # import pdb;pdb.set_trace()
+        # print("--"*20)
+        ex = traceback.extract_stack(tb.tb_frame)[-1]
+        print("locals:\n" + pprint.pformat(tb.tb_frame.f_locals, indent=2))
+        res += "\n\n"
+        res += str(pprint.pformat(tb.tb_frame.f_locals, indent=2))
+        where = ex.filename
+        what = ex.line
+        if ex.filename.startswith("/"):
+          where = str(Path(ex.filename).relative_to(Path(".").resolve(), walk_up=True))
+        elif ex.filename == "<template>" and not ex.line:
+          try:
+            what = raw_template.split("\n")[ex.lineno - 2]
+          except:
+            print("no what in", raw_template, ex.lineno - 2)
+        #output(where, Colored(ex.lineno, "operator"), Colored(what, "string"), sep=":")
+        res += "\n\n"
+        res += str(where)
+        res += "\n" + str(ex.lineno)
+        res += "\n\n"
+        res += str(what)
+        """
       lines = yield res
 
 class TextAreaJinja2(TextArea):
@@ -217,8 +312,15 @@ class TextAreaJinja2(TextArea):
     res = self.repl.send(self.text)
     if isinstance(res, Exception):
        # color things red?
+       ex = res
        res = str(res)
        self.render_result.styles.border=("round","red")
+       self.render_result.border_title=f"{type(ex).__name__}"
+       self.render_result.styles.border_title_color='yellow'
+       self.render_result.styles.border_subtitle_color='yellow'
+       #       self.render_result.styles.border_title_background='yellow'
+       self.render_result.styles.border_title_style='bold'
+       self.render_result.border_subtitle=f"Put location here"
     else:
        self.render_result.styles.border=None
        if not isinstance(res, str):
@@ -254,6 +356,30 @@ class TextAreaJinja2(TextArea):
 
 class ScreenVariables(Screen):
   BINDINGS = [("escape", "app.pop_screen", "Pop screen")]
+
+  # on label clicked: dismiss(label value) to allow it to be picked up by push_screen_wait()
+  # that way clicking on a variable name can insert it in the editor modal
+
+  DEFAULT_CSS = """
+     #host_lbl {
+       background: white; color: black;
+       dock: top; text-align: center; width: 100%;
+     }
+     VerticalScroll Label {
+        background: red;
+        background-tint: white 40%;
+     }
+     .varkey {
+        color: blue; background: pink;
+        border-right: wide white;
+        padding: 0; margin: 0;
+        keyline: thin green;
+     }
+     Pretty { width: auto; margin-right: 1;padding-right: 2;
+       border-left: white wide;
+     }
+  """
+
   def compose(self) -> ComposeResult:
     """
     self.table = DataTable(zebra_stripes=True)
@@ -262,22 +388,46 @@ class ScreenVariables(Screen):
     for k,v in vars.items():
       self.table.add_row(k, v)
     """
-    yield Static("placeholder. Press [b]Esc[/b] to exit.")
-    vars =  variable_manager.get_vars(host=inventory.get_host('localhost'))
-    for k,v in vars.items():
-      #with Horizontal() as x:
-      #   x.styles.height="1fr"
-      #yield Label(k)
-      #yield Label("    ")
-      if len(str(v)) < 50:
-        with Horizontal():
-          yield Label(f"{k}")
-          yield Pretty(v)
-      else:
-        yield Collapsible(Pretty(v), title=f"{k}")
+    selected = app.query_one('#hostlist').highlighted_option.prompt
+    #with Horizontal() as x:
+    #  x.styles.align_horizontal='center'
+    host_lbl = Label(f"[b]{selected}[/b]    Press [u]Esc[/u] to exit.", id='host_lbl')
+    yield host_lbl
+    host = inventory.get_host(selected)
+    with (HorizontalGroup() as bg,
+      VerticalScroll() as vs,):
+      #bg.styles.grid_size=(2,2)
+      #bg.styles.grid_rows=(10,4)
+      #bg.styles.height='100%'
+      for k,v in sorted(variable_manager.get_vars(host=host).items()):
+        #   x.styles.height="1fr"
+        if len(str(v)) < 50:
+          with HorizontalGroup():
+            #y.styles.background='red'
+            lbl = Label(f"{k}", classes="varkey")
+            # padding
+            pv = Pretty(v)
+            if isinstance(v, bool):
+              pv.styles.background='#2f5f9f'
+              # do we want to style the color based on obj type?
+            for i in [pv,]: # ,y
+              i.styles.padding=0
+              i.styles.margin=0
+            yield lbl
+            yield pv
+            #last = y
+        else:
+          coll = Collapsible(Pretty(v), title=f"{k}")
+          coll.styles.min_height=1
+          coll.styles.margin=0
+          coll.styles.padding=0
+          coll.styles.width='50%' # should probably set it to the longest line in v
+          yield coll
+          last = coll
     #yield self.table
-  def on_render(self) -> None:
-    self.table.add_row("again", "again2")
+
+  async def on_screen_resume(self) -> None:
+    await self.recompose()
 
 class TextAreaExample(App):
   BINDINGS = [
@@ -287,13 +437,24 @@ class TextAreaExample(App):
   def __init__(self, *args, **kwargs):
     self.args = kwargs.pop('args', {})
     super().__init__(*args, **kwargs)
+  def on_option_list_option_highlighted(self, evt):
+    if evt.option_list is self.hostlist:
+      self.grouplist.set_options(
+        [h.name for h in inventory.get_host(
+               self.hostlist.highlighted_option.prompt
+           ).get_groups()]
+      )
+    #.options
+    
+    
   def compose(self) -> ComposeResult:
     # input area:
     t = TextAreaJinja2(language="python",show_line_numbers=True,
       compact=True,
     )
     t.border_subtitle="Edit jinja2"
-    t.text = str([x for x in dir(t) if 'high' in x])
+    #t.text = str([x for x in dir(t) if 'high' in x])
+    t.text = '''{{1 | password_hash}}'''
     self.t = t
     #t.styles.height='7fr'
     t.styles.width='50%'
@@ -309,9 +470,16 @@ class TextAreaExample(App):
       self.hbt = Button("highlights")
       yield self.hbt
       # Select hostvars based on:
-      yield OptionList(*[h.name for h in inventory.get_hosts()])
+      hostlist = OptionList(*[h.name for h in inventory.get_hosts()], compact=True, id='hostlist')
+      hostlist.styles.width=6 + max(len(h.name) for h in inventory.get_hosts())
+      self.hostlist = hostlist
+      yield hostlist
+      # Select hostvars based on:
+      self.grouplist = OptionList(*[h.name for h in inventory.get_host(hostlist.highlighted_option.prompt).get_groups()], compact=True, id='grouplist')
+      self.grouplist.styles.width=6 + max(len(o.prompt) for o in self.grouplist.options)
+      yield self.grouplist
       #
-      quit_btn = Button("Quit", action=exit)
+      quit_btn = Button("Quit", action=exit, compact=True)
       quit_btn.styles.dock='bottom'
       yield quit_btn
   async def watch_file(self):
@@ -447,9 +615,14 @@ if "__main__" == __name__:
     a_parser.add_argument(
       '--watch', type=Path, help="Path to template file, TUI will update when file is modified."
     )
+    a_parser.add_argument(
+      '--inventory', type=Path, help="Path to Ansible inventory file."
+    )
     args = a_parser.parse_args()
 
     if True:
-       TextAreaExample(args=args).run()
+       global app
+       app = TextAreaExample(args=args)
+       app.run()
 
     # repl()
