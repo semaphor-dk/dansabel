@@ -1,2 +1,5 @@
 textual[syntax]
 watchdog
+
+tab completion/listing of macros inside {% from 'foo' import .. %}
+

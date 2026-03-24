@@ -1,3 +1,4 @@
+#!/usr/bin/env python
 import ansible.constants
 from ansible.plugins.loader import init_plugin_loader
 
@@ -174,6 +175,12 @@ def repl_gen():
     # play=
     # host=
     # task=
+    def reset_environment(host:str) -> Templar:
+      # TODO technically this would be a good place to expand extra_vars since they *could* depend on other inventory variables from the host-or group-specific files/secrets? we currently don't support expansion in extra_vars.
+      templar = Templar(loader=loader, variables=variable_manager.get_vars(
+        host=inventory.get_host(host),
+      ))
+      return templar
     host = None
     # TODO: should reload this
     host = inventory.get_host("localhost")
@@ -181,12 +188,10 @@ def repl_gen():
     #  host = inventory.get_host(app.hostlist.highlighted_option.prompt)
     #  if host: break
     #raise Exception(host)
-    templar = Templar(loader=loader, variables=variable_manager.get_vars(
-      host=host,
-    ))
     #raise Exception(help(VariableManager))
     lines = yield
     while True:
+      templar = reset_environment(app.query_one('#hostlist').highlighted_option.prompt)
       try:
         res = templar.template(trust_as_template(lines))
       except Exception as e:
@@ -323,10 +328,13 @@ class TextAreaJinja2(TextArea):
        self.render_result.border_subtitle=f"Put location here"
     else:
        self.render_result.styles.border=None
-       if not isinstance(res, str):
+       if not type(res) in (str,int,float):
          # this can be int, list, dict, etc.
          # particularly for dicts it might be nice to pretty-print them:
-         res = str(res) + str(type(res))
+         attrs = "\n".join(f"   .{attr} == {repr(getattr(res, attr))}" for attr in dir(res))
+         res = str(res) + "\n" + "_" * 20 + "\n" + str(type(res)) + "\n" + attrs
+       elif type(res) is not str:
+         res = str(res)
     self.render_result.load_text(res)
 
   def __init__(self, *args, **kwargs):
@@ -429,7 +437,7 @@ class ScreenVariables(Screen):
   async def on_screen_resume(self) -> None:
     await self.recompose()
 
-class TextAreaExample(App):
+class JinjaReplApp(App):
   BINDINGS = [
     ("b", "push_screen('screen_variables')", "VariableScreen"),
     ("escape", "push_screen('screen_variables')", "VariableScreen"),
@@ -471,13 +479,15 @@ class TextAreaExample(App):
       yield self.hbt
       # Select hostvars based on:
       hostlist = OptionList(*[h.name for h in inventory.get_hosts()], compact=True, id='hostlist')
-      hostlist.styles.width=6 + max(len(h.name) for h in inventory.get_hosts())
       self.hostlist = hostlist
+      if (all_hosts := inventory.get_hosts()):
+        hostlist.styles.width=6 + max(len(h.name) for h in all_hosts)
       yield hostlist
       # Select hostvars based on:
-      self.grouplist = OptionList(*[h.name for h in inventory.get_host(hostlist.highlighted_option.prompt).get_groups()], compact=True, id='grouplist')
-      self.grouplist.styles.width=6 + max(len(o.prompt) for o in self.grouplist.options)
-      yield self.grouplist
+      if (selected_host := hostlist.highlighted_option):
+        self.grouplist = OptionList(*[h.name for h in inventory.get_host(selected_host.prompt).get_groups()], compact=True, id='grouplist')
+        self.grouplist.styles.width=6 + max(len(o.prompt) for o in self.grouplist.options)
+        yield self.grouplist
       #
       quit_btn = Button("Quit", action=exit, compact=True)
       quit_btn.styles.dock='bottom'
@@ -498,12 +508,13 @@ class TextAreaExample(App):
 
 
 def repl():
+    """Old, currently not used"""
     # repl_history_setup()
 
     loader = DataLoader()
     inventory = InventoryManager(loader=loader, sources=["localhost,"])
-    variable_manager = VariableManager(loader=loader, inventory=inventory)
-    templar = Templar(loader=loader, variables=variable_manager.get_vars())
+    variable_repl_manager = VariableManager(loader=loader, inventory=inventory)
+    templar = Templar(loader=loader, variables=variable_repl_manager.get_vars())
     while True:
         try:
             line = input("jinja: ").rstrip()
@@ -576,7 +587,7 @@ def repl():
 
         # environment.loader.list_templates()->List[str] it can load
 
-        # host_vars = ansible.vars.hostvars.HostVars(inventory, variable_manager, loader)
+        # host_vars = ansible.vars.hostvars.HostVars(inventory, variable_repl_manager, loader)
         # Options = namedtuple('Options', ['connection', 'module_path', 'forks', 'become', 'become_method', 'become_user', 'check'])
         # https://blog.3mdeb.com/2017/2017-06-14-how-to-use-ansible-via-python/
         # f=ansible.module_utils.facts.ansible_collector.get_ansible_collector([])
@@ -618,11 +629,19 @@ if "__main__" == __name__:
     a_parser.add_argument(
       '--inventory', type=Path, help="Path to Ansible inventory file."
     )
+    a_parser.add_argument(
+      "-e", "--extra-vars", type=str, help="Set additional variables as VAR=VALUE, like the ansible-playbook option. NB: No support for YAML/JSON or @files yet. These are literals values not subject to expansion, but that should maybe be changed to more closely mirror what ansible-playbook does.",
+      action="append",metavar="EXTRA_VARS",default=[],
+    )
     args = a_parser.parse_args()
+    for ev in args.extra_vars:
+      # TODO detect @, YAML, JSON here.
+      k, v = ev.split('=')
+      variable_manager.extra_vars[k] = v
 
     if True:
        global app
-       app = TextAreaExample(args=args)
+       app = JinjaReplApp(args=args)
        app.run()
 
     # repl()
