@@ -489,7 +489,7 @@ class JinjaReplApp(App):
         self.grouplist.styles.width=6 + max(len(o.prompt) for o in self.grouplist.options)
         yield self.grouplist
       #
-      quit_btn = Button("Quit", action=exit, compact=True)
+      quit_btn = Button("Quit", action="app.quit", compact=True)
       quit_btn.styles.dock='bottom'
       yield quit_btn
   async def watch_file(self):
