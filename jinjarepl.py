@@ -150,6 +150,10 @@ from ansible.playbook.task import Task
 
 loader = DataLoader()
 # ansible has a helper class for this:
+# if the inventory has a ansible_config_file
+# then we should load that
+# ansible.cfg: vault_password_file
+# ansible.cfg: vault_identity_list
 pw=Path("/home/user/.ansiblevaultpass").read_bytes().strip()
 pw=ansible.parsing.vault.VaultSecret(_bytes=pw)
 loader.set_vault_secrets([('default', pw)])
