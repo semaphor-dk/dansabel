@@ -1142,6 +1142,8 @@ def lint_ansible_directives(v: ruamel.yaml.events.MappingEndEvent, state, pos_st
     filepath = pos_stack[0][2]
     if ".github/workflows/" in filepath:
         return False  # skip github triggers
+    elif ".forgejo/workflows/" in filepath:
+        return False  # skip forgejo triggers
     if (
         "host_vars/" in filepath
         or "group_vars/" in filepath
