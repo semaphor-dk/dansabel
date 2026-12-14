@@ -263,7 +263,10 @@ def print_lexed_debug(
         if line - 2 in relevant_lines:
             relevant_lines.add(line - 1)
     if verbosity:
-        relevant_lines.update(range(0, lexed[-1]["lines"][-1]["line"] + 2))
+        if lexed:
+            relevant_lines.update(range(0, lexed[-1]["lines"][-1]["line"] + 2))
+        else:
+            relevant_lines.update(range(2))
 
     open_tag_stack = []
     next_scope_transition = []
