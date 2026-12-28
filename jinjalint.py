@@ -1150,10 +1150,25 @@ def lint_ansible_directives(v: ruamel.yaml.events.MappingEndEvent, state, pos_st
         or "/defaults/" in filepath
     ):
         return False  # no error, we're looking for tasks
-    #### The rest of this function looks for cases where a task has more than one module:
     if state[-1][0] != S_KEY:
         return False
     sibling_keys = state[-1][2]
+    # Check direct handler entries before skipping unnamed blocks and named plays.
+    if "block" in sibling_keys and len(state) >= 3 and state[-2][0] == S_SEQ:
+        in_play = (
+            len(state) == 5 and state[1][0] == S_SEQ and state[-3][1] == "handlers"
+        )
+        in_role = (
+            len(state) == 3 and Path(filepath.rstrip(":")).parent.name == "handlers"
+        )
+        if in_play or in_role:
+            output(
+                Colored("WARNING: 'block' not allowed as a handler", "raw_begin"),
+                sibling_keys,
+                f"at {get_node_path(pos_stack[:-1])} lines {pos_stack[-1][0].line}-{v.end_mark.line}",
+            )
+            return True
+
     if "name" not in sibling_keys:
         return False
     if len(state) >= 2 and "collections" == state[1][1]:
