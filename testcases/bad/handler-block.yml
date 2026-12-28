@@ -1,0 +1,8 @@
+---
+- name: Play with a block as a handler
+  hosts: localhost
+  handlers:
+    - name: Reload service
+      block:
+        - debug: msg=reload
+...

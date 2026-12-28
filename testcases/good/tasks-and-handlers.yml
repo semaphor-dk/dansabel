@@ -1,0 +1,15 @@
+---
+- name: Play with a task block and a regular handler
+  hosts: localhost
+  vars:
+    handlers:
+      - block: data
+  tasks:
+    - name: Update service
+      block:
+        - debug: msg=update
+      notify: Reload service
+  handlers:
+    - name: Reload service
+      debug: msg=reload
+...
