@@ -1,2 +1,12 @@
 root:
   val: '{% raw %} something raw {% endraw %}'
+  compact: '{%raw%}{{ literal | unknown_filter }}{%endraw%}'
+  spaced: '{%  raw  %}{% if %}{%  endraw  %}'
+  trimmed: |
+    {%- raw -%}
+    {{ literal }}
+    {%- endraw -%}
+    {{ value | upper }}
+  # Neither trimming spaces nor normalizing newlines should leave && unconsumed.
+  suffix: '{% raw %}{{ literal }}  {%- endraw %}&&'
+  crlf: "{% raw %}first\r\nsecond\r\nthird{% endraw %}&&"
