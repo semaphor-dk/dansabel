@@ -197,17 +197,18 @@ def token_text(item):
 
 
 def tokens_match(left, right):
-    # try to makes sure we match e.g '{%' and '-%}\n' with each other:
-    left = left.rstrip("-").strip()
-    right = right.lstrip("-").strip()
-    return (left, right) in [
-        ("(", ")"),
-        ("[", "]"),
-        ("{", "}"),
-        ("{{", "}}"),
-        ("{%", "%}"),
-        ("{#", "#}"),
-        ("{% raw %}", "{% endraw %}"),
+    if left["tag"] == right["tag"] == "operator":
+        return (token_text(left), token_text(right)) in [
+            ("(", ")"),
+            ("[", "]"),
+            ("{", "}"),
+        ]
+    # Jinja includes spacing and whitespace control markers in the delimiters.
+    return (left["tag"], right["tag"]) in [
+        ("variable_begin", "variable_end"),
+        ("block_begin", "block_end"),
+        ("comment_begin", "comment_end"),
+        ("raw_begin", "raw_end"),
     ]
 
 
@@ -570,7 +571,7 @@ def parse_lexed(lexed) -> list[dict[str, str | list]]:
             except IndexError:
                 recommend("No matching start of this block.", related=[tok])
             else:
-                if not tokens_match(token_text(this_token_closed), tok_text):
+                if not tokens_match(this_token_closed, tok):
                     recommend("Unclosed block?", related=[this_token_closed])
         if "operator" == tok["tag"] and tok_text == "|":
             # We expect a filter to follow. Filters are either 'name'
@@ -656,8 +657,7 @@ def parse_lexed(lexed) -> list[dict[str, str | list]]:
         elif "operator" == tok["tag"] and "}" == tok_text:
             cand = list(filter(lambda x: token_text(x).startswith("{"), begins))
             if cand and not (
-                this_token_closed
-                and tokens_match(token_text(this_token_closed), tok_text)
+                this_token_closed and tokens_match(this_token_closed, tok)
             ):
                 recommend(
                     'Found single "}" operator at '
@@ -772,6 +772,22 @@ def get_node_path(pos_stack) -> str:
     return node_path
 
 
+def lex_with_whitespace(source: str):
+    """Yield token type, text and end offset, retaining whitespace for diagnostics."""
+    offset = 0
+    for _, tag, text in JINJA2_SANDBOX_ENVIRON.lex(source=source):
+        # Jinja strips whitespace before e.g. {%- raw %} and {%- endraw %}.
+        # Keep it as data so line numbers and the unconsumed suffix stay in sync.
+        if tag.endswith("_begin") or tag == "raw_end":
+            start = offset
+            while offset < len(source) and source[offset].isspace():
+                offset += 1
+            if offset > start:
+                yield "data", source[start:offset], offset
+        offset += len(text)
+        yield tag, text, offset
+
+
 def check_str(
     yaml_node, pos_stack, *, wrap_in_jinja_brackets=False, key: str | None = None
 ) -> bool:
@@ -800,6 +816,8 @@ def check_str(
     # and physical location. Thus our solution for now will be:
     if yaml_node.style == ">":
         s = s.replace("\x07", "\n")
+    # Count offsets in the same text Jinja lexes, even for escaped YAML newlines.
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
     try:
         jinja_template = JINJA2_SANDBOX_ENVIRON.parse(
             source=s, name=node_path, filename="JINJA_TODO_FILENAME_SEEMS_UNUSED"
@@ -831,16 +849,15 @@ def check_str(
     lex_col = yaml_node.start_mark.column + 1
     lexed = []
     try:
-        for rawtok in JINJA2_SANDBOX_ENVIRON.lex(source=s):
-            consumed += len(rawtok[2])
+        for tag, value, consumed in lex_with_whitespace(s):
             if wrap_in_jinja_brackets and consumed in (2, len(s)):
                 # ignore the {{ and }} we add to force when: to be an expression
                 continue
-            token = {"tag": rawtok[1], "lines": []}
+            token = {"tag": tag, "lines": []}
             if getattr(yaml_node, "style") in ('"', "'"):
                 token["style"] = yaml_node.style
 
-            for lineno, text in enumerate(rawtok[2].splitlines(True)):
+            for lineno, text in enumerate(value.splitlines(True)):
                 token["lines"].append(
                     {"line": file_line + lex_line, "byteoff": lex_col, "text": text}
                 )
